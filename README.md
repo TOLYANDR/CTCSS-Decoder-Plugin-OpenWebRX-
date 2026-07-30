@@ -1,2 +1,29 @@
-# CTCSS-Decoder-Plugin-OpenWebRX-
+CTCSS Decoder Plugin
+Author: _TOLYAN_
+Platform: OpenWebRX+
 Version: 1.0
+
+The plugin must be located here:
+/usr/lib/python3/dist-packages/htdocs/plugins/receiver/ctcss_decoder/
+
+Inside it should contain the files:
+ctcss_decoder.js
+style.css (optional)
+
+Open the file:
+/usr/lib/python3/dist-packages/htdocs/plugins/receiver/init.js
+
+Add the line:
+await Plugins.load("ctcss_decoder");
+
+After that, restart the service with the command:
+systemctl restart openwebrx
+
+<img width="326" height="182" alt="image" src="https://github.com/user-attachments/assets/cd9771ef-c157-46d1-830e-7aaf36057e43" />
+
+
+AUTO SQL: A small AUTO/MAN button that automatically fine-tunes the noise threshold.
+
+LAST: Saves the last confirmed CTCSS code once a stable LOCK is achieved.
+
+Q: Indicator for detection quality and confidence level.
