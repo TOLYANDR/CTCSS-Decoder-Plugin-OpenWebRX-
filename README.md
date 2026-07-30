@@ -1,8 +1,3 @@
-CTCSS Decoder Plugin
-Author: _TOLYAN_
-Platform: OpenWebRX+
-Version: 1.0
-
 The plugin must be located here:
 /usr/lib/python3/dist-packages/htdocs/plugins/receiver/ctcss_decoder/
 
