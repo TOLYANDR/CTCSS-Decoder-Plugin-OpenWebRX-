@@ -3,7 +3,7 @@ The plugin must be located here:
 
 Inside it should contain the files:
 ctcss_decoder.js
-style.css (optional)
+ctcss_decoder.css (optional)
 
 Open the file:
 /usr/lib/python3/dist-packages/htdocs/plugins/receiver/init.js
