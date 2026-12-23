@@ -183,6 +183,17 @@ init: async function () {
         }
 
         const box = document.getElementById("ctcss-box");
+        if (typeof Plugins.addButton === "function") {
+            if (!document.getElementById("plugin-button-ctcss")) {
+                box.style.display = "none";
+                Plugins.addButton("ctcss", "CTCSS", function () {
+                    const panel = document.getElementById("ctcss-box");
+                    if (!panel) return;
+                    const visible = getComputedStyle(panel).display !== "none";
+                    panel.style.display = visible ? "none" : "block";
+                });
+            }
+        }
         const lockEl = document.getElementById("ctcss-lock");
         const fixedEl = document.getElementById("ctcss-fixed");
         const toneEl = document.getElementById("ctcss-tone");
@@ -231,7 +242,6 @@ init: async function () {
                 el.style.top = Math.max(0, Math.min(maxTop, drag.top + event.clientY - drag.y)) + "px";
             });
 
-            
             handle.addEventListener("touchmove", e=>{ if(drag) e.preventDefault(); }, {passive:false});
 
             function finishDrag() {
