@@ -1,3 +1,7 @@
+// CTCSS Decoder Plugin — Version 1.1
+// 50-tone CTCSS detection with decimation, peak validation and guard-band noise checks.
+// UI, pointer/touch dragging and mobile-browser support are preserved.
+
 (function () {
 "use strict";
 
@@ -115,6 +119,41 @@ init: async function () {
         const LOCK_MIN_SCORE = 0.0000035;
         const LIVE_RATIO = 1.42;
         const LOCK_RATIO = 1.75;
+
+        // DSP parameters for improved rejection of false detections.
+        const PEAK_SPACING = 0.8;
+        const LIVE_PROMINENCE = 2.5;
+        const LOCK_PROMINENCE = 3.5;
+        const LIVE_MAX_DRIFT = 1.4;
+        const LOCK_MAX_DRIFT = 1.05;
+
+        // Decimate the filtered audio to approximately 2400 Hz.
+        const DECIMATION_STEP = Math.max(1, Math.floor(ctx.sampleRate / 2400));
+        const ANALYSIS_RATE = ctx.sampleRate / DECIMATION_STEP;
+        const DECIMATED_LENGTH = Math.ceil(buf.length / DECIMATION_STEP);
+        const decimated = new Float32Array(DECIMATED_LENGTH);
+
+        console.log("CTCSS rate:", ctx.sampleRate, "->", ANALYSIS_RATE);
+
+        // Precompute the Hann window.
+        const hann = new Float64Array(DECIMATED_LENGTH);
+        for (let i = 0; i < DECIMATED_LENGTH; i++) {
+            hann[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (DECIMATED_LENGTH - 1));
+        }
+
+        function makeCoefficient(freq) {
+            return 2 * Math.cos(2 * Math.PI * freq / ANALYSIS_RATE);
+        }
+
+        const GUARD_OFFSETS = [-9, -6.5, -4, 4, 6.5, 9];
+        const detectors = TONES.map(tone => ({
+            tone: tone,
+            center: makeCoefficient(tone),
+            left: makeCoefficient(tone - PEAK_SPACING),
+            right: makeCoefficient(tone + PEAK_SPACING),
+            guards: GUARD_OFFSETS.map(offset => makeCoefficient(tone + offset))
+        }));
+
 
         let running = false;
         let dc = 0;
@@ -340,53 +379,90 @@ init: async function () {
             return { max: max, rms: Math.sqrt(energy / input.length) };
         }
 
-        function goertzel(samples, freq, sr) {
-            const n = samples.length;
-            const omega = 2 * Math.PI * freq / sr;
-            const coeff = 2 * Math.cos(omega);
-            let q0 = 0;
+        function decimateBlock(input, output) {
+            let j = 0;
+            for (let i = 0; i < input.length; i += DECIMATION_STEP) {
+                output[j++] = input[i];
+            }
+        }
+
+        function goertzelPower(samples, coeff) {
             let q1 = 0;
             let q2 = 0;
-            let windowEnergy = 0;
-
-            for (let i = 0; i < n; i++) {
-                const win = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (n - 1));
-                const sample = samples[i] * win;
-                q0 = coeff * q1 - q2 + sample;
+            for (let i = 0; i < samples.length; i++) {
+                const sample = samples[i] * hann[i];
+                const q0 = coeff * q1 - q2 + sample;
                 q2 = q1;
                 q1 = q0;
-                windowEnergy += sample * sample;
             }
-
-            const power = q1 * q1 + q2 * q2 - coeff * q1 * q2;
-            return power / Math.max(windowEnergy * n, 1e-18);
+            return Math.max(0, q1 * q1 + q2 * q2 - coeff * q1 * q2);
         }
 
         function detect(samples) {
+            let windowEnergy = 0;
+            for (let i = 0; i < samples.length; i++) {
+                const v = samples[i] * hann[i];
+                windowEnergy += v * v;
+            }
+
+            const denominator = Math.max(windowEnergy * samples.length, 1e-18);
             let best = 0;
             let second = 0;
-            let tone = null;
+            let bestDetector = null;
 
-            for (let i = 0; i < TONES.length; i++) {
-                const score = goertzel(samples, TONES[i], ctx.sampleRate);
+            for (let i = 0; i < detectors.length; i++) {
+                const detector = detectors[i];
+                const power = goertzelPower(samples, detector.center);
+                const score = power / denominator;
                 if (score > best) {
                     second = best;
                     best = score;
-                    tone = TONES[i];
+                    bestDetector = detector;
                 } else if (score > second) {
                     second = score;
                 }
             }
 
+            if (!bestDetector) {
+                return { tone: null, score: 0, ratio: 0, prominence: 0, drift: 0, lockable: false };
+            }
+
             const ratio = best / Math.max(second, 1e-18);
+            const leftPower = goertzelPower(samples, bestDetector.left);
+            const rightPower = goertzelPower(samples, bestDetector.right);
+            const centerPower = best * denominator;
+            const logLeft = Math.log(leftPower + 1e-30);
+            const logCenter = Math.log(centerPower + 1e-30);
+            const logRight = Math.log(rightPower + 1e-30);
+            const curvature = logLeft - 2 * logCenter + logRight;
+            let drift = 0;
+            if (Math.abs(curvature) > 1e-12) {
+                drift = 0.5 * (logLeft - logRight) / curvature * PEAK_SPACING;
+            }
+
+            const peakValid = curvature < 0 && centerPower >= leftPower && centerPower >= rightPower;
+            const guardPowers = [];
+            for (let i = 0; i < bestDetector.guards.length; i++) {
+                guardPowers.push(goertzelPower(samples, bestDetector.guards[i]) / denominator);
+            }
+            guardPowers.sort((a, b) => a - b);
+            const noise = (guardPowers[2] + guardPowers[3]) / 2;
+            const prominence = best / Math.max(noise, 1e-18);
+
+            const liveValid = ratio >= LIVE_RATIO && best >= LIVE_MIN_SCORE && peakValid &&
+                Math.abs(drift) <= LIVE_MAX_DRIFT && prominence >= LIVE_PROMINENCE;
+            const lockable = ratio >= LOCK_RATIO && best >= LOCK_MIN_SCORE && peakValid &&
+                Math.abs(drift) <= LOCK_MAX_DRIFT && prominence >= LOCK_PROMINENCE;
+
             return {
-                tone: ratio >= LIVE_RATIO && best >= LIVE_MIN_SCORE ? tone : null,
+                tone: liveValid ? bestDetector.tone : null,
                 score: best,
                 ratio: ratio,
-                lockable: ratio >= LOCK_RATIO && best >= LOCK_MIN_SCORE
+                prominence: prominence,
+                drift: drift,
+                lockable: lockable
             };
         }
-
         btn.onclick = () => {
             running = !running;
             if (running) {
@@ -423,7 +499,8 @@ init: async function () {
                 return;
             }
 
-            const result = detect(work);
+            decimateBlock(work, decimated);
+            const result = detect(decimated);
             const strength = Math.min(100, Math.max(0, result.score * 900000));
             barEl.style.width = strength.toFixed(0) + "%";
             updateQuality(result, locked);
@@ -491,3 +568,5 @@ init: async function () {
 })();
 
 // Mobile compatibility placeholder: pointer/touch handling reviewed for Samsung Internet & Firefox Mobile.
+
+// Mobile compatibility: pointer events, touchmove prevention and viewport-bounded dragging are retained.
